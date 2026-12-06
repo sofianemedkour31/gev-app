@@ -229,6 +229,9 @@
       }
     });
 
+    // Champs à taille automatique dans le formulaire d'origine (relevés avant toute modification).
+    const autoSize = new Set(form.getFields().filter(f => f instanceof PDFTextField && !fixedFontSize(f)).map(f => f.getName()));
+
     for (const f of form.getFields()) {
       const name = f.getName();
       const v = values[name];
@@ -259,11 +262,68 @@
     }
 
     form.updateFieldAppearances(font);
-    if (options.flatten) withoutDeletes(doc, () => form.flatten());
+    if (options.flatten) {
+      withoutDeletes(doc, () => form.flatten());
+    } else {
+      // PDF laissé modifiable (enseignant référent) : l'apparence générée garde la taille calculée,
+      // mais si quelqu'un retouche un champ dans Acrobat, Edge, Chrome ou Firefox, la police
+      // s'ajuste automatiquement au cadre (taille 0 = auto) avec une police du formulaire d'origine.
+      for (const f of form.getFields()) {
+        if (!(f instanceof PDFTextField) || !autoSize.has(f.getName())) continue;
+        const da = '/Arial 0 Tf 0 g';
+        f.acroField.setDefaultAppearance(da);
+        for (const w of f.acroField.getWidgets()) w.setDefaultAppearance(da);
+      }
+    }
     doc.setTitle(options.title || 'GEVA-Sco – Réexamen');
     doc.setProducer('Application GEVA-Sco ULIS');
-    return doc.save();
+    if (options.eleveId) {
+      doc.setSubject('GEVA-Sco réexamen');
+      doc.setKeywords(['gevasco-ulis', 'eleve:' + options.eleveId]);
+    }
+    // Les apparences ont déjà été générées à la bonne taille : pdf-lib ne doit pas les refaire.
+    return doc.save({ updateFieldAppearances: false });
   }
 
-  return { inspect, fit, build, sanitize, PREFERRED, MIN, __countLines: countLines };
+  /**
+   * Relit un PDF exporté puis éventuellement modifié (par l'enseignant référent).
+   * Retourne { values, eleveId, editable } ; values reprend les noms de champs du formulaire.
+   * Cases : nom de l'état coché, ou '#index' si ce nom n'est pas lisible ; '' si rien n'est coché.
+   */
+  async function read(bytes) {
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const form = doc.getForm();
+    const values = {};
+    let count = 0;
+    for (const f of form.getFields()) {
+      const name = f.getName();
+      if (UI_BUTTONS.includes(name)) continue;
+      count++;
+      if (f instanceof PDFTextField) { values[name] = f.getText() || ''; continue; }
+      const widgets = f.acroField.getWidgets();
+      let v = '';
+      widgets.forEach((w, i) => {
+        const as = w.getAppearanceState();
+        const on = w.getOnValue();
+        if (!v && as && on && as.asString() !== '/Off' && as.asString() === on.asString()) {
+          const t = on.decodeText();
+          v = /^[\x20-\x7e]+$/.test(t) ? t : '#' + i;
+        }
+      });
+      if (!v) {
+        // Certains lecteurs ne mettent à jour que la valeur du champ (/V).
+        const V = f.acroField.dict.get(PDFName.of('V'));
+        if (V && V.asString && V.asString() !== '/Off') {
+          const i = widgets.findIndex(w => { const on = w.getOnValue(); return on && on.asString() === V.asString(); });
+          if (i >= 0) { const t = V.decodeText(); v = /^[\x20-\x7e]+$/.test(t) ? t : '#' + i; }
+        }
+      }
+      values[name] = v;
+    }
+    const kw = doc.getKeywords() || '';
+    const m = kw.match(/eleve:([\w-]+)/);
+    return { values, eleveId: m ? m[1] : null, editable: count > 50 };
+  }
+
+  return { inspect, fit, build, read, sanitize, PREFERRED, MIN, __countLines: countLines };
 });

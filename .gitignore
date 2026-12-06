@@ -4,3 +4,4 @@ node_modules/
 .env.*
 !.env.example
 geva-sco-app/test/out-*.pdf
+geva-sco-app/test/rt-*.pdf

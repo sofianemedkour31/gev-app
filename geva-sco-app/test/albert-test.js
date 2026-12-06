@@ -80,7 +80,7 @@ test('rejects missing and whitespace-only final answers', async () => {
 });
 
 test('caps untrusted token budgets and handles invalid values', async () => {
-  for (const [max_tokens, expected] of [[1e9, 6096], ['invalid', 5296], [null, 4106]]) {
+  for (const [max_tokens, expected] of [[1e9, 12096], ['invalid', 5296], [null, 4106]]) {
     const result = await request({ message: { content: 'OK' }, finish_reason: 'stop' }, { max_tokens });
     assert.equal(result.status, 200);
     assert.equal(result.calls[0].body.max_tokens, expected);
@@ -94,4 +94,23 @@ test('returns an actionable error if the shared deadline expires', async () => {
   assert.equal(result.status, 504);
   assert.match(result.body.error, /trop de temps/);
   assert.equal(result.calls.length, 1);
+});
+
+test('passes the requested model and optional thinking mode to Albert', async () => {
+  const result = await request({ message: { content: 'OK' }, finish_reason: 'stop' }, {
+    model: 'gemma-4-31b-it', thinking: true, max_tokens: 6000,
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.model, 'gemma-4-31b-it');
+  assert.equal(result.calls[0].body.max_tokens, 10096);
+  assert.deepEqual(result.calls[0].body.chat_template_kwargs, { enable_thinking: true });
+});
+
+test('accepts long analysis inputs and rejects oversized requests', async () => {
+  const choice = { message: { content: 'OK' }, finish_reason: 'stop' };
+  const valid = await request(choice, { messages: [{ role: 'user', content: 'a'.repeat(70000) }] });
+  assert.equal(valid.status, 200);
+  const invalid = await request(choice, { messages: [{ role: 'user', content: 'a'.repeat(80001) }] });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.calls.length, 0);
 });

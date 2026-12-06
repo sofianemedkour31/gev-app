@@ -4,11 +4,11 @@
  *
  * Variables d'environnement (Vercel › Settings › Environment Variables) :
  *   ALBERT_API_KEY   (obligatoire)  clé Albert API
- *   ALBERT_MODEL     (facultatif)   par défaut « albert-large »
+ *   ALBERT_MODEL     (facultatif)   par défaut « gemma-4-31b-it »
  *   ALBERT_BASE_URL  (facultatif)   par défaut https://albert.api.etalab.gouv.fr/v1
  *   APP_TOKEN        (facultatif)   si défini, l'appli doit envoyer ce jeton (Paramètres › jeton d'accès)
  *
- * Contrat : POST { messages:[{role,content}], temperature?, max_tokens? } → { text }
+ * Contrat : POST { messages:[{role,content}], temperature?, max_tokens?, model?, thinking? } → { text, model }
  */
 const BASE = (process.env.ALBERT_BASE_URL || 'https://albert.api.etalab.gouv.fr/v1').replace(/\/$/, '');
 let fallbackModel = null;
@@ -28,7 +28,8 @@ async function firstChatModel(signal) {
   const r = await fetch(`${BASE}/models`, { headers: { Authorization: `Bearer ${process.env.ALBERT_API_KEY}` }, signal });
   if (!r.ok) return null;
   const data = await r.json();
-  const m = (data.data || []).find(x => x.type === 'text-generation');
+  const chat = (data.data || []).filter(x => x.type === 'text-generation');
+  const m = chat.find(x => /gemma/i.test(x.id + ' ' + (x.aliases || []).join(' '))) || chat[0];
   return (fallbackModel = m ? m.id : null);
 }
 
@@ -39,25 +40,27 @@ module.exports = async (req, res) => {
     return res.status(401).json({ error: 'jeton d’accès au relais incorrect (Paramètres)' });
   }
 
-  const { messages, temperature = 0.3, max_tokens = 1200 } = req.body || {};
+  const { messages, temperature = 0.2, max_tokens = 1200, model: asked, thinking } = req.body || {};
   const valid = Array.isArray(messages) && messages.length > 0 && messages.length <= 12 &&
     messages.every(m => m && ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string');
   const size = valid ? messages.reduce((n, m) => n + m.content.length, 0) : 0;
-  if (!valid || size > 30000) return res.status(400).json({ error: 'requête invalide' });
+  if (!valid || size > 80000) return res.status(400).json({ error: 'requête invalide ou trop longue' });
 
   // Le budget inclut le raisonnement du modèle, en plus du texte demandé.
   const requestedTokens = Number(max_tokens);
-  const outputTokens = Number.isFinite(requestedTokens) ? Math.min(2000, Math.max(10, Math.ceil(requestedTokens))) : 1200;
+  const outputTokens = Number.isFinite(requestedTokens) ? Math.min(8000, Math.max(10, Math.ceil(requestedTokens))) : 1200;
   const body = {
     messages,
     temperature: Math.min(1, Math.max(0, Number(temperature) || 0.3)),
     max_tokens: outputTokens + 4096,
   };
+  if (thinking) body.chat_template_kwargs = { enable_thinking: true };
 
   try {
     // Une échéance commune couvre le catalogue, la génération et sa relance.
-    const signal = AbortSignal.timeout(90000);
-    let model = process.env.ALBERT_MODEL || 'albert-large';
+    const signal = AbortSignal.timeout(280000);
+    let model = typeof asked === 'string' && /^[\w.\-\/]{2,80}$/.test(asked)
+      ? asked : process.env.ALBERT_MODEL || 'gemma-4-31b-it';
     let r = await complete(model, body, signal);
     if (r.status === 404 || r.status === 422) {
       const alt = await firstChatModel(signal);

@@ -121,6 +121,8 @@ test('historical context pseudonymizes both former and current identities and om
     document: { querySelector: () => ({ addEventListener() {} }) },
   };
   vm.createContext(sandbox);
+  const analysis = fs.readFileSync(path.join(__dirname, '../analyse.js'), 'utf8');
+  vm.runInContext(analysis.match(/^function parseNames\(txt\).*$/m)[0], sandbox);
   vm.runInContext(pseudoFunctions + '\n' + script, sandbox);
   const student = { v: { _nom: 'ACTUEL', _prenom: 'Camille' }, baseline: { year: '2025-2026', values: { _nom: 'ANCIEN', _prenom: 'Camille', Lire: 'D', [groups.g5.c1]: 'Camille ANCIEN travaille avec EXEMPLE Parent, famille@example.fr, 06 01 02 03 04.' }, sourceIdentity: { 'Personne1_Nom-ligne1': 'EXEMPLE Parent' }, rawText: 'CONTENU OCR NON DESTINÉ AU MODÈLE' } };
   sandbox.student = student;
